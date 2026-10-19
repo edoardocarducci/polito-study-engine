@@ -40,6 +40,27 @@ def cmd_set_cookies(args):
     auth.save_manual_cookies(cookies_str)
     console.print("[bold green]✓ Cookie di sessione salvati con successo![/bold green]")
 
+def cmd_import_opera(args):
+    from src.auth.opera_reader import OperaCookieReader
+    import json
+    console.print(Panel.fit("[bold cyan]Importazione Automatica Credenziali/Sessione da Opera[/bold cyan]\n"
+                            "Estrae in modo sicuro la sessione di didattica.polito.it salvata nel tuo profilo di Opera."))
+    cookies = OperaCookieReader.extract_polito_cookies(wait_if_locked=True)
+    if not cookies:
+        console.print("[bold red]Nessun cookie PoliTo trovato o operazione annullata.[/bold red]")
+        return
+    
+    auth = PolitoAuthManager()
+    with open(auth.cookies_file, "w", encoding="utf-8") as f:
+        json.dump(cookies, f, indent=2)
+    console.print(f"[bold green]✓ Importati con successo {len(cookies)} cookie di sessione da Opera![/bold green]")
+    
+    console.print("[cyan]Verifica connessione al Portale della Didattica...[/cyan]")
+    if auth.verify_session():
+        console.print("[bold green]✓ Connessione riuscita! Il sistema è pronto per scaricare materiali e lezioni.[/bold green]")
+    else:
+        console.print("[bold yellow]! I cookie sono stati importati, ma la sessione sul portale sembra scaduta. Effettua l'accesso su didattica.polito.it con Opera e riprova.[/bold yellow]")
+
 def cmd_check(args):
     auth = PolitoAuthManager()
     console.print("[cyan]Verifica validità sessione PoliTo in corso...[/cyan]")
@@ -131,6 +152,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
 
     subparsers.add_parser("login", help="Effettua il login interattivo a PoliTo (IDP/2FA)")
+    subparsers.add_parser("import-opera", help="Importa automaticamente la sessione e le credenziali salvate in Opera")
     cookie_parser = subparsers.add_parser("set-cookies", help="Salva manualmente i cookie di sessione esportati dal browser")
     cookie_parser.add_argument("cookies", nargs="?", default="", help="Stringa dei cookie (formato 'name=val; name2=val2')")
     subparsers.add_parser("check", help="Verifica se la sessione PoliTo è attiva")
@@ -142,6 +164,8 @@ def main():
     args = parser.parse_args()
     if args.command == "login":
         cmd_login(args)
+    elif args.command == "import-opera":
+        cmd_import_opera(args)
     elif args.command == "set-cookies":
         cmd_set_cookies(args)
     elif args.command == "check":
