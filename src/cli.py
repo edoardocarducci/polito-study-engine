@@ -23,12 +23,22 @@ console = Console()
 def cmd_login(args):
     auth = PolitoAuthManager()
     console.print(Panel.fit("[bold cyan]Autenticazione Istituzionale Politecnico di Torino[/bold cyan]\n"
-                            "Si aprirà una finestra browser. Inserisci matricola (sXXXXXX), password ed eventuale 2FA."))
+                            "Si aprirà una finestra browser isolata (Chrome/Edge).\n"
+                            "Inserisci matricola (sXXXXXX), password ed eventuale 2FA."))
     success = auth.interactive_login()
     if success:
         console.print("[bold green]✓ Login completato e sessione salvata con successo![/bold green]")
     else:
         console.print("[bold red]✗ Login non completato o timeout scaduto.[/bold red]")
+
+def cmd_set_cookies(args):
+    auth = PolitoAuthManager()
+    if not args.cookies:
+        cookies_str = console.input("[cyan]Incolla la stringa dei cookie del Portale PoliTo: [/cyan]")
+    else:
+        cookies_str = args.cookies
+    auth.save_manual_cookies(cookies_str)
+    console.print("[bold green]✓ Cookie di sessione salvati con successo![/bold green]")
 
 def cmd_check(args):
     auth = PolitoAuthManager()
@@ -121,6 +131,8 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
 
     subparsers.add_parser("login", help="Effettua il login interattivo a PoliTo (IDP/2FA)")
+    cookie_parser = subparsers.add_parser("set-cookies", help="Salva manualmente i cookie di sessione esportati dal browser")
+    cookie_parser.add_argument("cookies", nargs="?", default="", help="Stringa dei cookie (formato 'name=val; name2=val2')")
     subparsers.add_parser("check", help="Verifica se la sessione PoliTo è attiva")
     subparsers.add_parser("scan", help="Scansiona materiali e videolezioni del 1° semestre")
     subparsers.add_parser("status", help="Visualizza lo stato dei corsi e dei compendi")
@@ -130,6 +142,8 @@ def main():
     args = parser.parse_args()
     if args.command == "login":
         cmd_login(args)
+    elif args.command == "set-cookies":
+        cmd_set_cookies(args)
     elif args.command == "check":
         cmd_check(args)
     elif args.command == "scan":
