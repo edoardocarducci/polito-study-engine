@@ -1,0 +1,24 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data and SQLite state ledger
+state.db
+data/
+*.mp4
+*.webm
+*.mp3
+*.wav
+
+# Browser profile and credentials
+data/browser_profile/
+*.token
+*.json
+
+# OS specific
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

@@ -1,0 +1,182 @@
+import os
+import re
+import time
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from bs4 import BeautifulSoup
+import requests
+from playwright.sync_api import Page
+from src.db.ledger import StateLedger
+
+MAGIC_BYTES = {
+    "pdf": b"%PDF-",
+    "zip": b"PK\x03\x04",
+    "mp4": b"ftyp"
+}
+
+class PolitoScraper:
+    def __init__(self, ledger: StateLedger, session: Optional[requests.Session] = None):
+        self.ledger = ledger
+        self.session = session or requests.Session()
+
+    def discover_courses(self, page: Page, target_semesters: List[int] = [1]) -> List[Dict[str, Any]]:
+        """
+        Analizza la home del Portale della Didattica / Carico Didattico
+        ed estrae tutti i corsi attivi del 1° semestre.
+        """
+        print("[*] Ricerca insegnamenti del 1° semestre dal Portale della Didattica...")
+        page.goto("https://didattica.polito.it/pls/portal30/sviluppo.pkg_appl_pds.in", wait_until="domcontentloaded", timeout=30000)
+        time.sleep(2)
+        
+        soup = BeautifulSoup(page.content(), "html.parser")
+        courses = []
+
+        # Cerca link o righe tabella degli insegnamenti (struttura tipica PoliTo con codice corso 01XXXXX o simile)
+        course_links = soup.find_all("a", href=re.compile(r"p_insegnamento=([0-9A-Za-z]+)", re.IGNORECASE))
+        
+        seen_codes = set()
+        for link in course_links:
+            href = link.get("href", "")
+            match = re.search(r"p_insegnamento=([0-9A-Za-z]+)", href, re.IGNORECASE)
+            if not match:
+                continue
+            
+            code = match.group(1).upper()
+            if code in seen_codes:
+                continue
+            seen_codes.add(code)
+
+            name = link.get_text(strip=True) or f"Corso_{code}"
+            
+            # Cerca il periodo/semestre nel testo o nelle celle adiacenti
+            parent_tr = link.find_parent("tr")
+            row_text = parent_tr.get_text(" ", strip=True) if parent_tr else ""
+            
+            # Identificazione del semestre (1, 1° periodo, Semestre 1)
+            semester = 1
+            if "2° periodo" in row_text.lower() or "semestre 2" in row_text.lower() or "periodo: 2" in row_text.lower():
+                semester = 2
+
+            if semester in target_semesters:
+                full_url = href if href.startswith("http") else f"https://didattica.polito.it{href}"
+                courses.append({
+                    "course_code": code,
+                    "course_name": name,
+                    "semester": semester,
+                    "url": full_url
+                })
+                self.ledger.upsert_course(code=code, name=name, semester=semester, url=full_url)
+                print(f"  [+] Rilevato corso 1° semestre: [{code}] {name}")
+
+        return courses
+
+    def harvest_materials(self, page: Page, course_code: str, course_name: str, cache_dir: str):
+        """
+        Scansiona la sezione 'Materiale' dell'insegnamento,
+        scarica nuovi file e li memorizza nel ledger.
+        """
+        print(f"\n[*] Scansione materiale per il corso: {course_name} ({course_code})")
+        course_dir = Path(cache_dir) / f"{course_code}_{course_name[:20].replace(' ', '_')}" / "02_Materiale_Didattico"
+        os.makedirs(course_dir, exist_ok=True)
+
+        soup = BeautifulSoup(page.content(), "html.parser")
+        download_links = soup.find_all("a", href=re.compile(r"(download|materiale|allegato|\.pdf|\.zip)", re.IGNORECASE))
+
+        for idx, link in enumerate(download_links):
+            href = link.get("href", "")
+            if not href or href.startswith("javascript"):
+                continue
+            
+            full_url = href if href.startswith("http") else f"https://didattica.polito.it{href}"
+            title = link.get_text(strip=True) or f"Materiale_{idx}"
+            title_clean = re.sub(r'[\\/*?:"<>|]', "_", title)
+
+            # Estrai eventuale ID univoco dal link
+            node_match = re.search(r"id=([0-9]+)", full_url, re.IGNORECASE)
+            node_id = node_match.group(1) if node_match else f"{course_code}_{idx}"
+            mat_id = f"{course_code}_{node_id}"
+
+            # Verifica rapida se già sincronizzato nel ledger
+            if self.ledger.is_material_already_synced(mat_id):
+                continue
+
+            target_filename = f"{title_clean}.pdf" if not any(title_clean.lower().endswith(ext) for ext in [".pdf", ".zip", ".docx"]) else title_clean
+            target_path = course_dir / target_filename
+
+            try:
+                # Download con la sessione autenticata
+                res = self.session.get(full_url, stream=True, timeout=30)
+                if res.status_code == 200:
+                    # Validazione Magic Bytes per scartare pagine di login o errori HTML
+                    first_bytes = res.raw.read(16)
+                    if b"<!DOCTYPE" in first_bytes or b"<html" in first_bytes:
+                        continue  # Sessione non autenticata o errore portale
+                    
+                    with open(target_path, "wb") as f:
+                        f.write(first_bytes)
+                        for chunk in res.iter_content(chunk_size=65536):
+                            f.write(chunk)
+
+                    file_hash = StateLedger.compute_sha256(str(target_path))
+                    file_size = os.path.getsize(target_path)
+                    
+                    self.ledger.record_material(
+                        mat_id=mat_id,
+                        course_code=course_code,
+                        title=title,
+                        original_url=full_url,
+                        local_path=str(target_path),
+                        sha256=file_hash,
+                        size_bytes=file_size,
+                        sync_status="downloaded"
+                    )
+                    print(f"  [✓] Scaricato: {target_filename} ({file_size // 1024} KB)")
+            except Exception as e:
+                print(f"  [!] Errore download {full_url}: {e}")
+
+    def harvest_lectures(self, page: Page, course_code: str, course_name: str) -> List[Dict[str, Any]]:
+        """
+        Scansiona la sezione 'Videolezioni' / 'Virtual Classroom' e censisce tutte le lezioni.
+        """
+        print(f"[*] Ricerca videolezioni registrate per {course_code}...")
+        soup = BeautifulSoup(page.content(), "html.parser")
+        
+        lectures = []
+        # Cerca link alle registrazioni (play, playback, kaltura, mp4, bbb)
+        video_links = soup.find_all("a", href=re.compile(r"(playback|kaltura|registraz|video|mp4)", re.IGNORECASE))
+        
+        for idx, link in enumerate(video_links):
+            href = link.get("href", "")
+            title = link.get_text(strip=True) or f"Lezione_{idx+1}"
+            
+            # Cerca data o numero lezione nel testo
+            date_match = re.search(r"(\d{2}[/-]\d{2}[/-]\d{2,4})", title)
+            lecture_date = date_match.group(1) if date_match else ""
+            
+            video_type = "mp4"
+            if "playback/presentation" in href or "bbb" in href.lower():
+                video_type = "bbb_multitrack"
+            elif "kaltura" in href.lower():
+                video_type = "kaltura"
+
+            lecture_id = f"lez_{course_code}_{idx+1}"
+            full_url = href if href.startswith("http") else f"https://didattica.polito.it{href}"
+
+            self.ledger.record_lecture(
+                lecture_id=lecture_id,
+                course_code=course_code,
+                lecture_number=idx + 1,
+                title=title,
+                lecture_date=lecture_date,
+                video_type=video_type,
+                source_url=full_url
+            )
+            lectures.append({
+                "id": lecture_id,
+                "title": title,
+                "url": full_url,
+                "type": video_type
+            })
+
+        print(f"  [+] Trovate {len(lectures)} videolezioni.")
+        return lectures

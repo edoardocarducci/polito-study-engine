@@ -1,0 +1,39 @@
+# PoliTo Study Engine Configuration
+# Sincronizzazione autonoma didattica PoliTo + Compendio Studio Master
+
+polito:
+  base_url: "https://didattica.polito.it"
+  login_url: "https://idp.polito.it/idp/profile/SAML2/Redirect/SSO"
+  portal_home: "https://didattica.polito.it/pls/portal30/sviluppo.pkg_appl_pds.in"
+  semesters:
+    - 1  # 1° Semestre
+  academic_year: "2026/2027"
+
+storage:
+  # Dove salvare temporaneamente i file prima dell'upload su Drive
+  cache_dir: "data/cache"
+  # Cartella finale dei compendi generati
+  compendium_dir: "data/compendiums"
+  # Cartella root di destinazione su Google Drive
+  drive_root_folder: "PoliTo_Primo_Semestre"
+  # Modalità Drive: 'rclone' (consigliato), 'gdrive_api' o 'local_folder'
+  drive_mode: "rclone"
+  rclone_remote_name: "gdrive"
+  # Cancella automaticamente i grossi file video .mp4 dal disco locale una volta caricati su Drive e trascritti
+  auto_delete_large_videos_after_upload: true
+
+transcription:
+  # 'faster-whisper', 'whisper' o 'openai-api'
+  engine: "faster-whisper"
+  model_size: "small"
+  device: "auto"
+  compute_type: "float16"
+  language: "it"
+
+compendium:
+  # Genera sia Markdown (.md) che HTML autonomo con KaTeX e indice navigabile
+  generate_html: true
+  generate_pdf: true
+  include_lecture_transcripts: true
+  include_exam_questions: true
+  include_exercise_playbook: true
