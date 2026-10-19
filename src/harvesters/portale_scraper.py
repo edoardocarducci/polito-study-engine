@@ -25,8 +25,51 @@ class PolitoScraper:
         Funziona sia via sessione HTTP diretta (ultra-veloce) sia tramite Playwright.
         """
         print("[*] Ricerca insegnamenti del 1° semestre dal Portale della Didattica...")
+        courses = []
+        seen_codes = set()
+
+        # 1. Tentativo prioritario: API REST JSON ufficiale PoliTo (dalla nuova SPA)
+        try:
+            api_url = "https://didattica.polito.it/pls/portal30/sviluppo.studente.getStudentData"
+            headers = {
+                "X-Requested-With": "XMLHttpRequest",
+                "Content-Type": "text/x-json",
+                "Referer": "https://didattica.polito.it/pls/static/studente/",
+                "Accept": "application/json, text/javascript, */*; q=0.01"
+            }
+            res_api = self.session.get(api_url, headers=headers, timeout=15)
+            if res_api.status_code == 200:
+                payload = res_api.json()
+                data_obj = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+                corsi_list = data_obj.get("corsi") or payload.get("corsi") or []
+                
+                for item in corsi_list:
+                    code = str(item.get("cod_ins") or item.get("id") or item.get("codice", "")).strip().upper()
+                    name = item.get("nome") or item.get("descrizione") or item.get("name", f"Corso_{code}")
+                    periodo = item.get("periodo") or item.get("semestre") or 1
+                    try:
+                        sem = int(str(periodo)[0])
+                    except Exception:
+                        sem = 1
+                    
+                    if code and code not in seen_codes and sem in target_semesters:
+                        seen_codes.add(code)
+                        c_url = f"https://didattica.polito.it/pls/portal30/sviluppo.pkg_appl_pds.in?p_insegnamento={code}"
+                        courses.append({
+                            "course_code": code,
+                            "course_name": name,
+                            "semester": sem,
+                            "url": c_url
+                        })
+                        self.ledger.upsert_course(code=code, name=name, semester=sem, url=c_url)
+                        print(f"  [+] Rilevato corso 1° semestre (da API): [{code}] {name}")
+                if courses:
+                    return courses
+        except Exception:
+            pass
+
+        # 2. Fallback: Scraping HTML
         portal_url = "https://didattica.polito.it/pls/portal30/sviluppo.pkg_appl_pds.in"
-        
         if page is not None:
             page.goto(portal_url, wait_until="domcontentloaded", timeout=30000)
             time.sleep(1.5)
@@ -36,8 +79,6 @@ class PolitoScraper:
             html_text = res.text
 
         soup = BeautifulSoup(html_text, "html.parser")
-        courses = []
-
         course_links = soup.find_all("a", href=re.compile(r"p_insegnamento=([0-9A-Za-z]+)", re.IGNORECASE))
         seen_codes = set()
         
