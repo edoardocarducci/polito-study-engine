@@ -167,7 +167,10 @@ class PolitoAuthManager:
                 with open(self.cookies_file, "r", encoding="utf-8") as f:
                     cookies = json.load(f)
                 for c in cookies:
-                    session.cookies.set(c["name"], c["value"], domain=c.get("domain", "didattica.polito.it"), path=c.get("path", "/"))
+                    val = c.get("value", "")
+                    clean_val = "".join(ch for ch in val if 32 <= ord(ch) <= 126)
+                    if clean_val:
+                        session.cookies.set(c["name"], clean_val, domain=c.get("domain", "didattica.polito.it"), path=c.get("path", "/"))
                 return session
             except Exception:
                 pass

@@ -18,7 +18,7 @@ from src.sync.drive_sync import GoogleDriveSync
 from src.pipeline.transcriber import AudioTranscriber
 from src.pipeline.compendium_engine import CompendiumEngine
 
-console = Console()
+console = Console(legacy_windows=False)
 
 def cmd_login(args):
     auth = PolitoAuthManager()
@@ -27,9 +27,9 @@ def cmd_login(args):
                             "Inserisci matricola (sXXXXXX), password ed eventuale 2FA."))
     success = auth.interactive_login()
     if success:
-        console.print("[bold green]✓ Login completato e sessione salvata con successo![/bold green]")
+        console.print("[bold green][OK] Login completato e sessione salvata con successo![/bold green]")
     else:
-        console.print("[bold red]✗ Login non completato o timeout scaduto.[/bold red]")
+        console.print("[bold red][X] Login non completato o timeout scaduto.[/bold red]")
 
 def cmd_set_cookies(args):
     auth = PolitoAuthManager()
@@ -38,7 +38,7 @@ def cmd_set_cookies(args):
     else:
         cookies_str = args.cookies
     auth.save_manual_cookies(cookies_str)
-    console.print("[bold green]✓ Cookie di sessione salvati con successo![/bold green]")
+    console.print("[bold green][OK] Cookie di sessione salvati con successo![/bold green]")
 
 def cmd_import_opera(args):
     from src.auth.opera_reader import OperaCookieReader
@@ -53,22 +53,22 @@ def cmd_import_opera(args):
     auth = PolitoAuthManager()
     with open(auth.cookies_file, "w", encoding="utf-8") as f:
         json.dump(cookies, f, indent=2)
-    console.print(f"[bold green]✓ Importati con successo {len(cookies)} cookie di sessione da Opera![/bold green]")
+    console.print(f"[bold green][OK] Importati con successo {len(cookies)} cookie di sessione da Opera![/bold green]")
     
     console.print("[cyan]Verifica connessione al Portale della Didattica...[/cyan]")
     if auth.verify_session():
-        console.print("[bold green]✓ Connessione riuscita! Il sistema è pronto per scaricare materiali e lezioni.[/bold green]")
+        console.print("[bold green][OK] Connessione riuscita! Il sistema e' pronto per scaricare materiali e lezioni.[/bold green]")
     else:
         console.print("[bold yellow]! I cookie sono stati importati, ma la sessione sul portale sembra scaduta. Effettua l'accesso su didattica.polito.it con Opera e riprova.[/bold yellow]")
 
 def cmd_check(args):
     auth = PolitoAuthManager()
-    console.print("[cyan]Verifica validità sessione PoliTo in corso...[/cyan]")
+    console.print("[cyan]Verifica validita' sessione PoliTo in corso...[/cyan]")
     valid = auth.verify_session()
     if valid:
-        console.print("[bold green]✓ Sessione attiva e autenticata sul Portale della Didattica.[/bold green]")
+        console.print("[bold green][OK] Sessione attiva e autenticata sul Portale della Didattica.[/bold green]")
     else:
-        console.print("[bold yellow]! Sessione scaduta o non presente. Esegui: python src/cli.py login[/bold yellow]")
+        console.print("[bold yellow]! Sessione scaduta o non presente. Esegui: .\\scripts\\run.ps1 import-opera[/bold yellow]")
 
 def cmd_status(args):
     ledger = StateLedger()
@@ -81,7 +81,7 @@ def cmd_status(args):
     table.add_column("Stato Compendio", style="green")
 
     if not courses:
-        console.print("[yellow]Nessun corso scansionato finora. Esegui: python src/cli.py scan[/yellow]")
+        console.print("[yellow]Nessun corso scansionato finora. Esegui: .\\scripts\\run.ps1 scan[/yellow]")
         return
 
     for c in courses:
@@ -107,7 +107,7 @@ def cmd_scan(args):
     scraper = PolitoScraper(ledger, session=req_session)
 
     courses = scraper.discover_courses(page=None, target_semesters=config.polito.semesters)
-    console.print(f"[bold green]✓ Censiti {len(courses)} corsi del 1° semestre.[/bold green]")
+    console.print(f"[bold green][OK] Censiti {len(courses)} corsi del 1° semestre.[/bold green]")
 
     for c in courses:
         code = c["course_code"]
@@ -128,7 +128,7 @@ def cmd_build(args):
 
     for c in courses:
         md_path, html_path = engine.build_or_update_compendium(c["course_code"], c["course_name"], config.storage.compendium_dir)
-        console.print(f"[bold green]✓ Compendio {c['course_code']} aggiornato:[/bold green] [underline]{html_path}[/underline]")
+        console.print(f"[bold green][OK] Compendio {c['course_code']} aggiornato:[/bold green] [underline]{html_path}[/underline]")
 
 def cmd_run(args):
     console.print(Panel.fit("[bold blue]Esecuzione Pipeline Completa PoliTo Study Engine[/bold blue]"))

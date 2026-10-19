@@ -48,9 +48,16 @@ class OperaCookieReader:
                 ciphertext = encrypted_val[15:]
                 aesgcm = AESGCM(key)
                 decrypted = aesgcm.decrypt(nonce, ciphertext, None)
-                return decrypted.decode("utf-8", errors="ignore")
+                # In modern Chromium (v10/v11), i primi 32 byte sono un hash binario di firma
+                if len(decrypted) > 32:
+                    raw_val = decrypted[32:].decode("utf-8", errors="ignore")
+                else:
+                    raw_val = decrypted.decode("utf-8", errors="ignore")
+                # Filtra solo caratteri ASCII validi per gli header HTTP (RFC 6265)
+                return "".join(c for c in raw_val if 32 <= ord(c) <= 126)
             decrypted = win32crypt.CryptUnprotectData(encrypted_val, None, None, None, 0)[1]
-            return decrypted.decode("utf-8", errors="ignore")
+            raw_val = decrypted.decode("utf-8", errors="ignore")
+            return "".join(c for c in raw_val if 32 <= ord(c) <= 126)
         except Exception:
             return ""
 
