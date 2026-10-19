@@ -99,32 +99,22 @@ def cmd_scan(args):
     auth = PolitoAuthManager()
 
     if not auth.verify_session():
-        console.print("[bold yellow]! Sessione scaduta. Richiesto login rapido...[/bold yellow]")
-        if not auth.interactive_login():
-            console.print("[bold red]Accesso non riuscito.[/bold red]")
-            return
+        console.print("[bold yellow]! Sessione scaduta o non ancora importata.[/bold yellow]")
+        console.print("[cyan]Importa la tua sessione da Opera con:[/cyan] [bold green].\\scripts\\run.ps1 import-opera[/bold green]")
+        return
 
     req_session = auth.get_authenticated_requests_session()
     scraper = PolitoScraper(ledger, session=req_session)
 
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=auth.profile_dir,
-            headless=True
-        )
-        page = context.new_page()
-        courses = scraper.discover_courses(page, target_semesters=config.polito.semesters)
-        console.print(f"[bold green]✓ Censiti {len(courses)} corsi del 1° semestre.[/bold green]")
+    courses = scraper.discover_courses(page=None, target_semesters=config.polito.semesters)
+    console.print(f"[bold green]✓ Censiti {len(courses)} corsi del 1° semestre.[/bold green]")
 
-        for c in courses:
-            code = c["course_code"]
-            name = c["course_name"]
-            page.goto(c["url"], wait_until="domcontentloaded")
-            scraper.harvest_materials(page, code, name, config.storage.cache_dir)
-            scraper.harvest_lectures(page, code, name)
-
-        context.close()
+    for c in courses:
+        code = c["course_code"]
+        name = c["course_name"]
+        url = c["url"]
+        scraper.harvest_materials(url, code, name, config.storage.cache_dir)
+        scraper.harvest_lectures(url, code, name)
 
 def cmd_build(args):
     config = load_config()
