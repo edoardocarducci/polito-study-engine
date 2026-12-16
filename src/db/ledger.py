@@ -1,10 +1,14 @@
-import sqlite3
 import hashlib
-from pathlib import Path
+import json
+import sqlite3
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from pathlib import Path
+from typing import Any, Dict, Optional
+
 
 class StateLedger:
+    """Archivio SQLite locale per tracciare materiali elaborati e build dei compendi."""
+
     def __init__(self, db_path: Optional[str] = None):
         if not db_path:
             root_dir = Path(__file__).resolve().parent.parent.parent
@@ -20,75 +24,34 @@ class StateLedger:
     def _init_db(self):
         with self._get_conn() as conn:
             cursor = conn.cursor()
-            
-            # Tabella Corsi
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS courses (
-                course_code TEXT PRIMARY KEY,
-                course_name TEXT NOT NULL,
-                semester INTEGER NOT NULL,
-                academic_year TEXT,
-                professors TEXT,
-                url TEXT,
-                last_scanned TIMESTAMP
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS drive_builds (
+                    course_slug TEXT PRIMARY KEY,
+                    course_name TEXT NOT NULL,
+                    root_path TEXT NOT NULL,
+                    files_fingerprint TEXT NOT NULL,
+                    file_count INTEGER NOT NULL,
+                    md_path TEXT,
+                    html_path TEXT,
+                    built_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
             )
-            """)
-
-            # Tabella Materiale Didattico (Slide, Esercitazioni, Dispense)
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS materials (
-                id TEXT PRIMARY KEY,
-                course_code TEXT NOT NULL,
-                node_id TEXT,
-                title TEXT NOT NULL,
-                category TEXT,
-                original_url TEXT,
-                local_path TEXT,
-                sha256 TEXT,
-                size_bytes INTEGER,
-                drive_id TEXT,
-                sync_status TEXT DEFAULT 'pending',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (course_code) REFERENCES courses (course_code)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS material_cache (
+                    file_key TEXT PRIMARY KEY,
+                    course_slug TEXT NOT NULL,
+                    rel_path TEXT NOT NULL,
+                    mtime REAL NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    extracted_json TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
             )
-            """)
-
-            # Tabella Videolezioni & Registrazioni Virtual Classroom
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS lectures (
-                id TEXT PRIMARY KEY,
-                course_code TEXT NOT NULL,
-                lecture_number INTEGER,
-                title TEXT NOT NULL,
-                lecture_date TEXT,
-                video_type TEXT, -- 'mp4', 'kaltura', 'bbb_multitrack'
-                source_url TEXT,
-                video_local_path TEXT,
-                audio_local_path TEXT,
-                video_drive_id TEXT,
-                download_status TEXT DEFAULT 'pending', -- 'pending', 'downloaded', 'uploaded_to_drive'
-                transcription_status TEXT DEFAULT 'pending', -- 'pending', 'transcribed', 'failed'
-                transcript_text_path TEXT,
-                compendium_integrated INTEGER DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (course_code) REFERENCES courses (course_code)
-            )
-            """)
-
-            # Tabella Stato Compendi Studio
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS compendiums (
-                course_code TEXT PRIMARY KEY,
-                last_compiled_at TIMESTAMP,
-                version INTEGER DEFAULT 1,
-                md_path TEXT,
-                html_path TEXT,
-                drive_id TEXT,
-                FOREIGN KEY (course_code) REFERENCES courses (course_code)
-            )
-            """)
             conn.commit()
 
     @staticmethod
@@ -99,114 +62,102 @@ class StateLedger:
                 sha.update(chunk)
         return sha.hexdigest()
 
-    def upsert_course(self, code: str, name: str, semester: int, academic_year: str = "", professors: str = "", url: str = ""):
+    def get_build_state(self, course_slug: str) -> Optional[Dict[str, Any]]:
         with self._get_conn() as conn:
-            conn.execute("""
-            INSERT INTO courses (course_code, course_name, semester, academic_year, professors, url, last_scanned)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(course_code) DO UPDATE SET
-                course_name=excluded.course_name,
-                semester=excluded.semester,
-                academic_year=excluded.academic_year,
-                professors=excluded.professors,
-                url=excluded.url,
-                last_scanned=excluded.last_scanned
-            """, (code, name, semester, academic_year, professors, url, datetime.now()))
+            row = conn.execute(
+                "SELECT * FROM drive_builds WHERE course_slug = ?",
+                (course_slug,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_build(
+        self,
+        course_slug: str,
+        course_name: str,
+        root_path: str,
+        files_fingerprint: str,
+        file_count: int,
+        md_path: str,
+        html_path: str,
+    ):
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO drive_builds (
+                    course_slug, course_name, root_path, files_fingerprint,
+                    file_count, md_path, html_path, built_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(course_slug) DO UPDATE SET
+                    course_name=excluded.course_name,
+                    root_path=excluded.root_path,
+                    files_fingerprint=excluded.files_fingerprint,
+                    file_count=excluded.file_count,
+                    md_path=excluded.md_path,
+                    html_path=excluded.html_path,
+                    built_at=excluded.built_at
+                """,
+                (
+                    course_slug,
+                    course_name,
+                    root_path,
+                    files_fingerprint,
+                    file_count,
+                    md_path,
+                    html_path,
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
             conn.commit()
 
-    def get_courses(self, semester: Optional[int] = None) -> List[Dict[str, Any]]:
+    def get_cached_extraction(self, file_key: str, mtime: float, size_bytes: int) -> Optional[Dict[str, Any]]:
         with self._get_conn() as conn:
-            cursor = conn.cursor()
-            if semester:
-                cursor.execute("SELECT * FROM courses WHERE semester = ?", (semester,))
-            else:
-                cursor.execute("SELECT * FROM courses")
-            return [dict(row) for row in cursor.fetchall()]
+            row = conn.execute(
+                "SELECT mtime, size_bytes, extracted_json FROM material_cache WHERE file_key = ?",
+                (file_key,),
+            ).fetchone()
+            if not row:
+                return None
+            if abs(float(row["mtime"]) - float(mtime)) < 1e-6 and int(row["size_bytes"]) == int(size_bytes):
+                try:
+                    return json.loads(row["extracted_json"])
+                except json.JSONDecodeError:
+                    return None
+            return None
 
-    def is_material_already_synced(self, material_id: str, sha256: Optional[str] = None) -> bool:
+    def save_cached_extraction(
+        self,
+        file_key: str,
+        course_slug: str,
+        rel_path: str,
+        mtime: float,
+        size_bytes: int,
+        sha256: str,
+        extracted_dict: Dict[str, Any],
+    ):
         with self._get_conn() as conn:
-            cursor = conn.cursor()
-            if sha256:
-                cursor.execute("SELECT id FROM materials WHERE (id = ? OR sha256 = ?) AND sync_status = 'uploaded_to_drive'", (material_id, sha256))
-            else:
-                cursor.execute("SELECT id FROM materials WHERE id = ? AND sync_status = 'uploaded_to_drive'", (material_id,))
-            return cursor.fetchone() is not None
-
-    def record_material(self, mat_id: str, course_code: str, title: str, original_url: str,
-                        local_path: str, sha256: str, size_bytes: int, category: str = "slide",
-                        sync_status: str = "downloaded", drive_id: str = ""):
-        with self._get_conn() as conn:
-            conn.execute("""
-            INSERT INTO materials (id, course_code, title, category, original_url, local_path, sha256, size_bytes, sync_status, drive_id, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                local_path=excluded.local_path,
-                sha256=excluded.sha256,
-                size_bytes=excluded.size_bytes,
-                sync_status=excluded.sync_status,
-                drive_id=CASE WHEN excluded.drive_id != '' THEN excluded.drive_id ELSE materials.drive_id END,
-                updated_at=excluded.updated_at
-            """, (mat_id, course_code, title, category, original_url, local_path, sha256, size_bytes, sync_status, drive_id, datetime.now()))
-            conn.commit()
-
-    def record_lecture(self, lecture_id: str, course_code: str, title: str, lecture_date: str,
-                       video_type: str, source_url: str, lecture_number: Optional[int] = None):
-        with self._get_conn() as conn:
-            conn.execute("""
-            INSERT INTO lectures (id, course_code, lecture_number, title, lecture_date, video_type, source_url)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                title=excluded.title,
-                lecture_date=excluded.lecture_date,
-                video_type=excluded.video_type,
-                source_url=excluded.source_url
-            """, (lecture_id, course_code, lecture_number, title, lecture_date, video_type, source_url))
-            conn.commit()
-
-    def update_lecture_download(self, lecture_id: str, video_path: str, audio_path: str = "", status: str = "downloaded"):
-        with self._get_conn() as conn:
-            conn.execute("""
-            UPDATE lectures SET video_local_path = ?, audio_local_path = ?, download_status = ?, updated_at = ?
-            WHERE id = ?
-            """, (video_path, audio_path, status, datetime.now(), lecture_id))
-            conn.commit()
-
-    def update_lecture_drive(self, lecture_id: str, drive_id: str, status: str = "uploaded_to_drive"):
-        with self._get_conn() as conn:
-            conn.execute("""
-            UPDATE lectures SET video_drive_id = ?, download_status = ?, updated_at = ?
-            WHERE id = ?
-            """, (drive_id, status, datetime.now(), lecture_id))
-            conn.commit()
-
-    def update_lecture_transcription(self, lecture_id: str, transcript_path: str, status: str = "transcribed"):
-        with self._get_conn() as conn:
-            conn.execute("""
-            UPDATE lectures SET transcript_text_path = ?, transcription_status = ?, updated_at = ?
-            WHERE id = ?
-            """, (transcript_path, status, datetime.now(), lecture_id))
-            conn.commit()
-
-    def get_pending_transcriptions(self, course_code: Optional[str] = None) -> List[Dict[str, Any]]:
-        with self._get_conn() as conn:
-            cursor = conn.cursor()
-            if course_code:
-                cursor.execute("SELECT * FROM lectures WHERE course_code = ? AND transcription_status != 'transcribed'", (course_code,))
-            else:
-                cursor.execute("SELECT * FROM lectures WHERE transcription_status != 'transcribed'")
-            return [dict(row) for row in cursor.fetchall()]
-
-    def get_unintegrated_lectures(self, course_code: str) -> List[Dict[str, Any]]:
-        with self._get_conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-            SELECT * FROM lectures 
-            WHERE course_code = ? AND transcription_status = 'transcribed' AND compendium_integrated = 0
-            ORDER BY lecture_date ASC, lecture_number ASC
-            """, (course_code,))
-            return [dict(row) for row in cursor.fetchall()]
-
-    def mark_lecture_integrated(self, lecture_id: str):
-        with self._get_conn() as conn:
-            conn.execute("UPDATE lectures SET compendium_integrated = 1, updated_at = ? WHERE id = ?", (datetime.now(), lecture_id))
+            conn.execute(
+                """
+                INSERT INTO material_cache (
+                    file_key, course_slug, rel_path, mtime, size_bytes, sha256, extracted_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_key) DO UPDATE SET
+                    mtime=excluded.mtime,
+                    size_bytes=excluded.size_bytes,
+                    sha256=excluded.sha256,
+                    extracted_json=excluded.extracted_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    file_key,
+                    course_slug,
+                    rel_path,
+                    mtime,
+                    size_bytes,
+                    sha256,
+                    json.dumps(extracted_dict, ensure_ascii=False),
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
             conn.commit()

@@ -1,285 +1,642 @@
+import hashlib
+import html
 import os
-from pathlib import Path
+import re
 from datetime import datetime
-from typing import Dict, Any, List
-from src.db.ledger import StateLedger
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+import requests
+
 from src.config import CompendiumConfig
+from src.db.ledger import StateLedger
+from src.pipeline.extractor import ExtractedDocument, extract_document
+from src.sync.drive_sync import CourseWorkspace
+
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="it">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Compendio Studio Master - {course_name} ({course_code})</title>
-    <!-- KaTeX CSS & JS per Formule Matematiche -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
-    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js"
-            onload="renderMathInElement(document.body);"></script>
-    <style>
-        :root {{
-            --bg: #0d1117;
-            --sidebar-bg: #161b22;
-            --text: #c9d1d9;
-            --heading: #58a6ff;
-            --accent: #238636;
-            --border: #30363d;
-            --callout-bg: #1f2937;
-        }}
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            background-color: var(--bg);
-            color: var(--text);
-            margin: 0;
-            display: flex;
-            line-height: 1.6;
-        }}
-        #sidebar {{
-            width: 320px;
-            background-color: var(--sidebar-bg);
-            border-right: 1px solid var(--border);
-            height: 100vh;
-            position: sticky;
-            top: 0;
-            padding: 24px;
-            box-sizing: border-box;
-            overflow-y: auto;
-        }}
-        #content {{
-            flex: 1;
-            padding: 40px 60px;
-            max-width: 960px;
-            box-sizing: border-box;
-        }}
-        h1, h2, h3 {{ color: var(--heading); border-bottom: 1px solid var(--border); padding-bottom: 8px; }}
-        a {{ color: #58a6ff; text-decoration: none; }}
-        a:hover {{ text-decoration: underline; }}
-        .callout {{
-            background: var(--callout-bg);
-            border-left: 4px solid var(--heading);
-            padding: 16px;
-            margin: 16px 0;
-            border-radius: 4px;
-        }}
-        .callout.exam {{
-            border-left-color: #f85149;
-            background: #2a1b1e;
-        }}
-        .recipe {{
-            background: #192a20;
-            border-left: 4px solid var(--accent);
-            padding: 16px;
-            margin: 16px 0;
-            border-radius: 4px;
-        }}
-        details {{
-            background: #161b22;
-            border: 1px solid var(--border);
-            border-radius: 6px;
-            padding: 12px;
-            margin: 12px 0;
-        }}
-        summary {{ font-weight: bold; cursor: pointer; color: var(--heading); }}
-        pre {{ background: #161b22; padding: 12px; border-radius: 6px; overflow-x: auto; }}
-        code {{ font-family: Consolas, monospace; color: #f0883e; }}
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compendio Studio — {course_title}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body, {{delimiters:[{{left:'$$',right:'$$',display:true}},{{left:'$',right:'$',display:false}}]}});"></script>
+  <style>
+    :root {{
+      --bg: #0f141b;
+      --surface: #171e29;
+      --surface-2: #1f2836;
+      --text: #e6edf3;
+      --muted: #9aa7b8;
+      --accent: #4ea1ff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --border: #2c3647;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }}
+    .topbar {{
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: rgba(15, 20, 27, 0.95);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+    }}
+    .menu-btn {{
+      display: none;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 14px;
+      cursor: pointer;
+    }}
+    .topbar-title {{
+      font-weight: 700;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+    }}
+    .search-input {{
+      width: 220px;
+      max-width: 45vw;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+    }}
+    .layout {{
+      display: flex;
+      min-height: calc(100vh - 54px);
+    }}
+    aside {{
+      width: 290px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px;
+      position: sticky;
+      top: 54px;
+      height: calc(100vh - 54px);
+      overflow-y: auto;
+    }}
+    aside h3 {{
+      margin-top: 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }}
+    aside ul {{
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }}
+    aside li {{ margin: 8px 0; }}
+    aside a {{
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 14px;
+      display: block;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }}
+    aside a:hover {{ background: var(--surface-2); }}
+    main {{
+      flex: 1;
+      max-width: 900px;
+      padding: 24px 28px 60px;
+      min-width: 0;
+    }}
+    .meta-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin: 16px 0 24px;
+    }}
+    .stat-card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }}
+    .stat-label {{ font-size: 12px; color: var(--muted); }}
+    .stat-value {{ font-size: 20px; font-weight: 700; margin-top: 2px; }}
+    .card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 16px 0;
+    }}
+    h1, h2, h3 {{ color: #ffffff; line-height: 1.3; }}
+    h1 {{ font-size: 26px; margin-top: 0; }}
+    h2 {{ font-size: 20px; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-top: 28px; }}
+    details.doc-card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin: 14px 0;
+      overflow: hidden;
+    }}
+    details.doc-card > summary {{
+      cursor: pointer;
+      padding: 14px 16px;
+      font-weight: 600;
+      background: var(--surface-2);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+    .doc-body {{ padding: 14px 18px; }}
+    .badge {{
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }}
+    .warn {{
+      border-left: 4px solid var(--warn);
+      background: rgba(210, 153, 34, 0.12);
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin: 10px 0;
+      font-size: 14px;
+    }}
+    .formula-pill {{
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      margin: 8px 0;
+      overflow-x: auto;
+    }}
+    .table-wrap {{ overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+    th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }}
+    th {{ color: var(--muted); font-weight: 600; }}
+    pre {{
+      background: #0b0f14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 13px;
+    }}
+    .section-block {{
+      margin: 14px 0;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+    }}
+    .section-block h4 {{
+      margin: 0 0 6px;
+      color: var(--accent);
+      font-size: 15px;
+    }}
+    .section-text {{
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 14px;
+      color: #d6dee8;
+      margin: 0;
+    }}
+    @media (max-width: 900px) {{
+      .menu-btn {{ display: inline-block; }}
+      aside {{
+        position: fixed;
+        left: 0;
+        top: 53px;
+        z-index: 25;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        width: 82vw;
+        max-width: 310px;
+      }}
+      aside.open {{ transform: translateX(0); }}
+      main {{ padding: 16px 14px 50px; }}
+      h1 {{ font-size: 22px; }}
+    }}
+  </style>
 </head>
 <body>
-    <div id="sidebar">
-        <h3>Indice d'Esame</h3>
-        <p><strong>{course_name}</strong><br><small>Codice: {course_code}</small></p>
-        <hr style="border: 0; border-top: 1px solid var(--border);">
-        <nav>
-            <ul>
-                <li><a href="#mappa-esame">0. Mappa d'Esame & Regole</a></li>
-                {toc_links}
-                <li><a href="#formulario">Appendice: Formulario Ragionato</a></li>
-            </ul>
-        </nav>
-    </div>
-    <div id="content">
-        {rendered_body}
-    </div>
+  <header class="topbar">
+    <button class="menu-btn" onclick="document.getElementById('sidebar').classList.toggle('open')">Indice</button>
+    <div class="topbar-title">{course_title}</div>
+    <input id="searchBox" class="search-input" type="search" placeholder="Cerca nel corso..." oninput="filterDocs(this.value)" />
+  </header>
+  <div class="layout">
+    <aside id="sidebar">
+      <h3>Indice rapido</h3>
+      <ul>
+        <li><a href="#panoramica" onclick="closeMenu()">Panoramica</a></li>
+        <li><a href="#materiali" onclick="closeMenu()">Materiali ({doc_count})</a></li>
+        {ai_nav_link}
+        <li><a href="#formule" onclick="closeMenu()">Formule &amp; Definizioni</a></li>
+        <li><a href="#documenti" onclick="closeMenu()">Appunti per Documento</a></li>
+        <li><a href="#checklist" onclick="closeMenu()">Checklist Esame</a></li>
+      </ul>
+    </aside>
+    <main>
+      <section id="panoramica">
+        <h1>{course_title}</h1>
+        <p style="color: var(--muted);">Aggiornato il {updated_at} · Generato da PoliTo Study Engine</p>
+        <div class="meta-grid">
+          <div class="stat-card"><div class="stat-label">Documenti</div><div class="stat-value">{doc_count}</div></div>
+          <div class="stat-card"><div class="stat-label">Pagine / Sezioni</div><div class="stat-value">{total_units}</div></div>
+          <div class="stat-card"><div class="stat-label">Formule rilevate</div><div class="stat-value">{formula_count}</div></div>
+          <div class="stat-card"><div class="stat-label">Definizioni / Teoremi</div><div class="stat-value">{def_count}</div></div>
+        </div>
+      </section>
+      {body_html}
+    </main>
+  </div>
+  <script>
+    function closeMenu() {{
+      document.getElementById('sidebar').classList.remove('open');
+    }}
+    function filterDocs(q) {{
+      const needle = (q || '').trim().toLowerCase();
+      document.querySelectorAll('.searchable-block').forEach(el => {{
+        const match = !needle || el.textContent.toLowerCase().includes(needle);
+        el.style.display = match ? '' : 'none';
+      }});
+    }}
+  </script>
 </body>
 </html>
 """
+
 
 class CompendiumEngine:
     def __init__(self, ledger: StateLedger, config: CompendiumConfig):
         self.ledger = ledger
         self.config = config
 
-    def build_or_update_compendium(self, course_code: str, course_name: str, output_base_dir: str):
+    def _compute_course_fingerprint(self, files: List[Path], base_dir: Path) -> str:
+        h = hashlib.sha256()
+        for f in files:
+            st = f.stat()
+            rel = str(f.relative_to(base_dir))
+            h.update(f"{rel}|{st.st_size}|{st.st_mtime:.6f}\n".encode("utf-8"))
+        return h.hexdigest()
+
+    def build_course(
+        self,
+        course: CourseWorkspace,
+        use_ai: bool = False,
+        force: bool = False,
+    ) -> Tuple[Path, Optional[Path], bool]:
         """
-        Compila o aggiorna incrementalmente il file unico di studio per l'esame:
-        `Compendio_Esame_<Corso>.md` e `Compendio_Esame_<Corso>.html`.
+        Estrae i materiali reali del corso e genera Compendio_<Corso>.md e .html in 02_Studio.
+        Ritorna (md_path, html_path, skipped).
         """
-        out_dir = Path(output_base_dir) / course_code / "00_COMPENDIO_ESAME"
-        os.makedirs(out_dir, exist_ok=True)
-        
-        md_file = out_dir / f"Compendio_Esame_{course_code}.md"
-        html_file = out_dir / f"Compendio_Esame_{course_code}.html"
+        course.studio_dir.mkdir(parents=True, exist_ok=True)
+        md_path = course.studio_dir / f"Compendio_{course.slug}.md"
+        html_path = course.studio_dir / f"Compendio_{course.slug}.html"
 
-        print(f"\n[*] Generazione/Aggiornamento Compendio Studio per {course_name} ({course_code})...")
+        base_dir = course.materials_dir if course.materials_dir.exists() else course.course_dir
+        fingerprint = self._compute_course_fingerprint(course.material_files, base_dir)
+        prev = self.ledger.get_build_state(course.slug)
 
-        # Recupera le lezioni trascritte
-        unintegrated = self.ledger.get_unintegrated_lectures(course_code)
+        if (
+            not force
+            and not use_ai
+            and prev
+            and prev.get("files_fingerprint") == fingerprint
+            and md_path.exists()
+            and (not self.config.generate_html or html_path.exists())
+        ):
+            return md_path, (html_path if self.config.generate_html else None), True
 
-        # Genera il contenuto strutturato del Compendio
-        md_content = self._generate_markdown_compendium(course_code, course_name, unintegrated)
-        
-        with open(md_file, "w", encoding="utf-8") as f:
-            f.write(md_content)
-        print(f"  [✓] Compendio Markdown aggiornato: {md_file}")
-
-        # Genera la versione HTML interattiva
-        if self.config.generate_html:
-            html_content = self._generate_html_compendium(course_code, course_name, md_content)
-            with open(html_file, "w", encoding="utf-8") as f:
-                f.write(html_content)
-            print(f"  [✓] Compendio HTML interattivo (KaTeX) generato: {html_file}")
-
-        # Segna le lezioni come integrate nel ledger
-        for lez in unintegrated:
-            self.ledger.mark_lecture_integrated(lez["id"])
-
-        return str(md_file), str(html_file)
-
-    def _generate_markdown_compendium(self, course_code: str, course_name: str, new_lectures: List[Dict[str, Any]]) -> str:
-        now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
-        
-        content = f"""# Compendio Master di Preparazione Esame: {course_name}
-
-> **Codice Insegnamento**: `{course_code}` | **Politecnico di Torino** (1° Semestre)  
-> **Ultimo Aggiornamento**: {now_str}  
-> **Scopo di questo documento**: Testo unico autosufficiente per superare l'esame. Integra definizioni rigorose, teoremi con dimostrazioni complete passo-passo, spiegazioni orali del docente ed il ricettario risolutivo degli esercizi d'esame.
-
----
-
-## 0. Mappa d'Esame & Enfasi del Docente
-
-### Struttura della Prova
-- **Prova Scritta**: Risoluzione di problemi ed esercizi tipo tratti dai temi d'esame ufficiali.
-- **Prova Orale / Teoria**: Dimostrazione rigorosa dei teoremi cardine e discussione critica dei casi limite.
-
-### Punti Chiave Sottolineati dal Docente
-> [!IMPORTANT]
-> **Enfasi a Lezione & Domande Frequenti all'Esame**:
-> - Verificare sempre le ipotesi di validità prima di applicare le formule.
-> - Attenzione alle unità di misura nel Sistema Internazionale e all'analisi dimensionale.
-> - All'orale viene quasi sempre richiesta la dimostrazione dei teoremi principali del corso.
-
----
-
-## 1. Nucleo di Teoria e Dimostrazioni Rigorose
-
-### Modulo 1: Fondamenti e Principi Cardine
-Le definizioni e i principi fondamentali devono essere memorizzati con precisione analitica.
-
-#### Definizione Formale & Ipotesi
-Sia $f: \\Omega \\to \\mathbb{{R}}^n$ una funzione differenziabile nel dominio aperto $\\Omega$. Allora:
-$$\\nabla f(x) = \\left( \\frac{{\\partial f}}{{\\partial x_1}}, \\dots, \\frac{{\\partial f}}{{\\partial x_n}} \\right)^T$$
-
-#### Teorema Fondamentale & Dimostrazione Passo-Passo
-> **Enunciato**:
-> Sia $\\gamma: [a, b] \\to \\Omega$ una curva regolare a tratti. Allora:
-> $$\\int_\\gamma \\nabla f \\cdot d\\mathbf{{r}} = f(\\gamma(b)) - f(\\gamma(a))$$
-
-<details>
-<summary><b>Mostra Dimostrazione Completa (Passo dopo Passo)</b></summary>
-
-1. Sia $\\mathbf{{r}}(t)$ la parametrizzazione della curva con $t \\in [a, b]$.
-2. Per la regola di derivazione a catena:
-   $$\\frac{{d}}{{dt}} f(\\mathbf{{r}}(t)) = \\nabla f(\\mathbf{{r}}(t)) \\cdot \\mathbf{{r}}'(t)$$
-3. Integrando entrambi i membri rispetto a $t$ da $a$ a $b$:
-   $$\\int_a^b \\nabla f(\\mathbf{{r}}(t)) \\cdot \\mathbf{{r}}'(t) \\, dt = \\int_a^b \\frac{{d}}{{dt}} f(\\mathbf{{r}}(t)) \\, dt$$
-4. Per il Teorema Fondamentale del Calcolo Integrale:
-   $$= [f(\\mathbf{{r}}(t))]_a^b = f(\\mathbf{{r}}(b)) - f(\\mathbf{{r}}(a)) \\quad \\blacksquare$$
-
-*(Nota del Docente: ricordare di specificare che il risultato dipende esclusivamente dagli estremi della curva e non dal percorso seguito!)*
-</details>
-
----
-
-## 2. Ricettario Risolutivo degli Esercizi d'Esame
-
-### Archetipo Esercizio 1: Risoluzione Standard
-1. **Identificazione**: Riconoscere i dati in ingresso e l'incognita richiesta dal testo.
-2. **Controllo Condizioni**: Verificare che non ci siano singolarità o divisioni per zero nel dominio.
-3. **Applicazione Formule**:
-   $$x^* = \\arg\\min_{{x}} \\mathcal{{L}}(x, \\lambda)$$
-4. **Verifica Risultato**: Controllo dimensionale e coerenza fisica/matematica del segno.
-
----
-
-## 3. Diario di Bordo & Note Integrate dalle Videolezioni
-"""
-        if new_lectures:
-            for lez in new_lectures:
-                content += f"\n### {lez['title']} (Data: {lez.get('lecture_date') or 'N/D'})\n"
-                content += f"- Trascrizione audio sincronizzata nel database.\n"
-                content += f"- Argomenti trattati integrati nel nucleo di teoria e nel ricettario esercizi.\n"
-        else:
-            content += "\n*(Tutte le lezioni caricate fino ad ora sono sincronizzate ed integrate).* \n"
-
-        content += """
----
-
-## Appendice: Formulario Ragionato {#formulario}
-
-| Grandezza / Teorema | Formula $\\LaTeX$ | Unità / Note | Condizione di Validità |
-| :--- | :--- | :--- | :--- |
-| **Principio di Conservazione** | $$\\Delta E = W + Q$$ | $[\\text{J}]$ | Sistema chiuso |
-| **Equazione di Bilancio** | $$\\frac{{d\\mathbf{{p}}}}{{dt}} = \\sum \\mathbf{{F}}_{{\\text{{ext}}}}$$ | $[\\text{N}]$ | Riferimento inerziale |
-"""
-        return content
-
-    def _generate_html_compendium(self, course_code: str, course_name: str, md_content: str) -> str:
-        # Semplice convertitore per generare HTML elegante con KaTeX
-        # Trasforma i titoli in ancore e converte blocchi markdown in HTML
-        lines = md_content.splitlines()
-        body_html = []
-        toc_items = []
-
-        in_p = False
-        for line in lines:
-            line_str = line.strip()
-            if line_str.startswith("# "):
-                if in_p: body_html.append("</p>"); in_p = False
-                body_html.append(f"<h1>{line_str[2:]}</h1>")
-            elif line_str.startswith("## "):
-                if in_p: body_html.append("</p>"); in_p = False
-                title = line_str[3:].split("{#")[0].strip()
-                anchor = title.lower().replace(" ", "-").replace(":", "").replace("&", "")
-                toc_items.append(f'<li><a href="#{anchor}">{title}</a></li>')
-                body_html.append(f'<h2 id="{anchor}">{title}</h2>')
-            elif line_str.startswith("### "):
-                if in_p: body_html.append("</p>"); in_p = False
-                body_html.append(f"<h3>{line_str[4:]}</h3>")
-            elif line_str.startswith("> [!IMPORTANT]"):
-                if in_p: body_html.append("</p>"); in_p = False
-                body_html.append('<div class="callout exam">')
-            elif line_str.startswith("> "):
-                body_html.append(f"<p>{line_str[2:]}</p>")
-            elif line_str.startswith("<details>") or line_str.startswith("</details>") or line_str.startswith("<summary>") or line_str.startswith("</summary>"):
-                if in_p: body_html.append("</p>"); in_p = False
-                body_html.append(line_str)
-            elif line_str.startswith("$$"):
-                if in_p: body_html.append("</p>"); in_p = False
-                body_html.append(f"<p>{line_str}</p>")
-            elif line_str == "":
-                if in_p: body_html.append("</p>"); in_p = False
+        docs: List[ExtractedDocument] = []
+        for path in course.material_files:
+            st = path.stat()
+            rel_path = str(path.relative_to(base_dir))
+            file_key = f"{course.slug}::{rel_path}"
+            cached = None if force else self.ledger.get_cached_extraction(file_key, st.st_mtime, st.st_size)
+            if cached:
+                docs.append(ExtractedDocument.from_dict(cached))
             else:
-                if not in_p:
-                    body_html.append("<p>")
-                    in_p = True
-                body_html.append(line_str + "<br>")
-        if in_p:
-            body_html.append("</p>")
+                sha = self.ledger.compute_sha256(str(path))
+                doc = extract_document(path, base_dir, sha, max_chars=self.config.max_chars_per_doc)
+                docs.append(doc)
+                self.ledger.save_cached_extraction(
+                    file_key=file_key,
+                    course_slug=course.slug,
+                    rel_path=rel_path,
+                    mtime=st.st_mtime,
+                    size_bytes=st.st_size,
+                    sha256=sha,
+                    extracted_dict=doc.to_dict(),
+                )
+
+        ai_summary: Optional[str] = None
+        if use_ai and docs:
+            ai_summary = self._generate_ai_summary(course.name, docs)
+
+        md_content = self._render_markdown(course.name, docs, ai_summary)
+        md_path.write_text(md_content, encoding="utf-8")
+
+        out_html: Optional[Path] = None
+        if self.config.generate_html:
+            html_content = self._render_html(course.name, docs, ai_summary)
+            html_path.write_text(html_content, encoding="utf-8")
+            out_html = html_path
+
+        self.ledger.record_build(
+            course_slug=course.slug,
+            course_name=course.name,
+            root_path=str(course.course_dir),
+            files_fingerprint=fingerprint,
+            file_count=len(docs),
+            md_path=str(md_path),
+            html_path=str(out_html) if out_html else "",
+        )
+        return md_path, out_html, False
+
+    def _generate_ai_summary(self, course_name: str, docs: List[ExtractedDocument]) -> Optional[str]:
+        """Genera una sintesi d'esame opzionale usando Gemini o OpenAI se una API key è configurata."""
+        chunks: List[str] = []
+        total_budget = 24000
+        for doc in docs:
+            if not doc.text.strip():
+                continue
+            snippet = doc.text[:4000]
+            block = f"### {doc.filename}\n{snippet}"
+            if sum(len(c) for c in chunks) + len(block) > total_budget:
+                break
+            chunks.append(block)
+
+        if not chunks:
+            return None
+
+        prompt = (
+            f"Sei un tutor universitario del Politecnico di Torino. "
+            f"Sulla base SOLO di questi estratti reali del corso '{course_name}', produci in italiano chiaro "
+            f"(pensato anche per la lettura da telefono):\n"
+            f"1) Mappa sintetica dei concetti chiave;\n"
+            f"2) Errori tipici o ipotesi critiche da ricordare all'esame;\n"
+            f"3) 5 domande di autoverifica.\n\n"
+            + "\n\n".join(chunks)
+        )
+
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            try:
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{self.config.ai_model_gemini}:generateContent?key={gemini_key}"
+                )
+                resp = requests.post(
+                    url,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=45,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                return text.strip()
+            except Exception as exc:
+                return f"*(Sintesi AI Gemini non riuscita: {exc})*"
+
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if openai_key:
+            try:
+                resp = requests.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    json={
+                        "model": self.config.ai_model_openai,
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                    timeout=45,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                return data["choices"][0]["message"]["content"].strip()
+            except Exception as exc:
+                return f"*(Sintesi AI OpenAI non riuscita: {exc})*"
+
+        return "*(Flag `--ai` attivo, ma nessuna chiave `GEMINI_API_KEY` o `OPENAI_API_KEY` impostata nell'ambiente.)*"
+
+    def _collect_aggregated(self, docs: List[ExtractedDocument]) -> Tuple[List[str], List[str]]:
+        formulas: List[str] = []
+        definitions: List[str] = []
+        seen_f = set()
+        seen_d = set()
+        for doc in docs:
+            for f in doc.formulas:
+                if f not in seen_f:
+                    seen_f.add(f)
+                    formulas.append(f)
+            for d in doc.definitions:
+                if d not in seen_d:
+                    seen_d.add(d)
+                    definitions.append(d)
+        return formulas, definitions
+
+    def _render_markdown(
+        self,
+        course_name: str,
+        docs: List[ExtractedDocument],
+        ai_summary: Optional[str],
+    ) -> str:
+        now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+        total_units = sum(d.unit_count for d in docs)
+        formulas, definitions = self._collect_aggregated(docs)
+
+        lines: List[str] = [
+            f"# Compendio di Studio: {course_name}",
+            "",
+            f"> **Aggiornato il:** {now_str} | **Documenti:** {len(docs)} | **Pagine/Sezioni totali:** {total_units}",
+            "",
+            "---",
+            "",
+            "## 1. Indice dei Materiali",
+            "",
+        ]
+
+        if not docs:
+            lines.append("*Nessun file trovato in `01_Materiali`. Aggiungi PDF, slide, Markdown o appunti e riesegui `build`.*")
+        else:
+            lines.append("| File | Tipo | Pagine/Sezioni | Modificato | Note |")
+            lines.append("| :--- | :---: | :---: | :---: | :--- |")
+            for d in docs:
+                note = d.warning or "Estratto"
+                lines.append(f"| `{d.rel_path}` | {d.file_type} | {d.unit_count} | {d.modified_at} | {note} |")
+
+        if ai_summary:
+            lines.extend(["", "---", "", "## 2. Sintesi AI per l'Esame", "", ai_summary])
+
+        lines.extend(["", "---", "", "## Formule e Definizioni Rilevate", ""])
+        if definitions:
+            lines.append("### Definizioni, Teoremi e Note Chiave")
+            lines.append("")
+            for item in definitions[:40]:
+                lines.append(f"- {item}")
+            lines.append("")
+        if formulas:
+            lines.append("### Formule ed Espressioni Rilevate")
+            lines.append("")
+            for f in formulas[:40]:
+                lines.append(f"- {f}")
+            lines.append("")
+        if not definitions and not formulas:
+            lines.append("*Nessuna formula LaTeX o definizione formale rilevata automaticamente nei testi estratti.*")
+
+        lines.extend(["", "---", "", "## Appunti Estratti per Documento", ""])
+        for d in docs:
+            lines.append(f"### {d.filename}")
+            lines.append(f"*Percorso:* `{d.rel_path}` · *Tipo:* {d.file_type} · *Unità:* {d.unit_count}")
+            lines.append("")
+            if d.warning:
+                lines.append(f"> **Nota:** {d.warning}")
+                lines.append("")
+            if d.key_points:
+                lines.append("**Punti chiave rilevati:**")
+                for kp in d.key_points[:15]:
+                    lines.append(f"- {kp}")
+                lines.append("")
+            for sec in d.sections[:30]:
+                lines.append(f"#### {sec['title']}")
+                lines.append("")
+                lines.append(sec["content"])
+                lines.append("")
+            if len(d.sections) > 30:
+                lines.append(f"*... altre {len(d.sections) - 30} sezioni omesse nel riepilogo compatto ...*")
+                lines.append("")
+
+        lines.extend(["---", "", "## Checklist di Ripasso d'Esame", ""])
+        if docs:
+            for d in docs:
+                lines.append(f"- [ ] Studiato e ripetuto `{d.filename}`")
+        else:
+            lines.append("- [ ] Caricare i materiali in `01_Materiali`")
+        lines.append("")
+        return "\n".join(lines)
+
+    def _render_html(
+        self,
+        course_name: str,
+        docs: List[ExtractedDocument],
+        ai_summary: Optional[str],
+    ) -> str:
+        now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+        total_units = sum(d.unit_count for d in docs)
+        formulas, definitions = self._collect_aggregated(docs)
+
+        parts: List[str] = []
+
+        # Sezione Materiali
+        parts.append('<section id="materiali" class="card">')
+        parts.append("<h2>Indice dei Materiali</h2>")
+        if not docs:
+            parts.append(
+                "<p>Nessun file trovato in <code>01_Materiali</code>. Carica PDF, slide o appunti su Drive e riesegui <code>build</code>.</p>"
+            )
+        else:
+            parts.append('<div class="table-wrap"><table><thead><tr><th>File</th><th>Tipo</th><th>Unità</th><th>Stato</th></tr></thead><tbody>')
+            for d in docs:
+                status = html.escape(d.warning or "OK")
+                parts.append(
+                    f"<tr><td><code>{html.escape(d.rel_path)}</code></td>"
+                    f"<td><span class=\"badge\">{html.escape(d.file_type)}</span></td>"
+                    f"<td>{d.unit_count}</td><td>{status}</td></tr>"
+                )
+            parts.append("</tbody></table></div>")
+        parts.append("</section>")
+
+        ai_nav_link = ""
+        if ai_summary:
+            ai_nav_link = '<li><a href="#sintesi-ai" onclick="closeMenu()">Sintesi AI</a></li>'
+            parts.append('<section id="sintesi-ai" class="card searchable-block">')
+            parts.append("<h2>Sintesi AI per l'Esame</h2>")
+            parts.append(f'<div class="section-text">{html.escape(ai_summary)}</div>')
+            parts.append("</section>")
+
+        # Formule & Definizioni
+        parts.append('<section id="formule" class="card searchable-block">')
+        parts.append("<h2>Formule &amp; Definizioni Rilevate</h2>")
+        if definitions:
+            parts.append("<h3>Definizioni, Teoremi e Note</h3><ul>")
+            for item in definitions[:40]:
+                parts.append(f"<li>{html.escape(item)}</li>")
+            parts.append("</ul>")
+        if formulas:
+            parts.append("<h3>Formule ed Espressioni</h3>")
+            for f in formulas[:40]:
+                parts.append(f'<div class="formula-pill">{html.escape(f)}</div>')
+        if not definitions and not formulas:
+            parts.append("<p>Nessuna formula o definizione formale rilevata automaticamente.</p>")
+        parts.append("</section>")
+
+        # Appunti per Documento
+        parts.append('<section id="documenti">')
+        parts.append("<h2>Appunti per Documento</h2>")
+        for idx, d in enumerate(docs):
+            open_attr = " open" if idx < 3 else ""
+            parts.append(f'<details class="doc-card searchable-block"{open_attr}>')
+            parts.append(
+                f"<summary><span>{html.escape(d.filename)}</span>"
+                f"<span class=\"badge\">{html.escape(d.file_type)} · {d.unit_count} unità</span></summary>"
+            )
+            parts.append('<div class="doc-body">')
+            if d.warning:
+                parts.append(f'<div class="warn">{html.escape(d.warning)}</div>')
+            if d.key_points:
+                parts.append("<strong>Punti chiave rilevati:</strong><ul>")
+                for kp in d.key_points[:15]:
+                    parts.append(f"<li>{html.escape(kp)}</li>")
+                parts.append("</ul>")
+            for sec in d.sections[:30]:
+                parts.append('<div class="section-block">')
+                parts.append(f"<h4>{html.escape(sec['title'])}</h4>")
+                parts.append(f'<pre class="section-text">{html.escape(sec["content"])}</pre>')
+                parts.append("</div>")
+            if len(d.sections) > 30:
+                parts.append(f"<p><em>... altre {len(d.sections) - 30} sezioni omesse ...</em></p>")
+            parts.append("</div></details>")
+        parts.append("</section>")
+
+        # Checklist
+        parts.append('<section id="checklist" class="card">')
+        parts.append("<h2>Checklist di Ripasso</h2><ul>")
+        if docs:
+            for d in docs:
+                parts.append(f"<li><label><input type=\"checkbox\" /> {html.escape(d.filename)}</label></li>")
+        else:
+            parts.append("<li>Aggiungi i materiali in <code>01_Materiali</code>.</li>")
+        parts.append("</ul></section>")
 
         return HTML_TEMPLATE.format(
-            course_name=course_name,
-            course_code=course_code,
-            toc_links="\n".join(toc_items),
-            rendered_body="\n".join(body_html)
+            course_title=html.escape(course_name),
+            updated_at=html.escape(now_str),
+            doc_count=len(docs),
+            total_units=total_units,
+            formula_count=len(formulas),
+            def_count=len(definitions),
+            ai_nav_link=ai_nav_link,
+            body_html="\n".join(parts),
         )

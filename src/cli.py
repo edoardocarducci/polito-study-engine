@@ -1,175 +1,168 @@
-import os
-import sys
 import argparse
+import sys
 from pathlib import Path
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
 
 # Aggiungi root al sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import load_config
 from src.db.ledger import StateLedger
-from src.auth.polito_session import PolitoAuthManager
-from src.harvesters.portale_scraper import PolitoScraper
-from src.harvesters.video_extractor import VideoExtractor
-from src.sync.drive_sync import GoogleDriveSync
-from src.pipeline.transcriber import AudioTranscriber
 from src.pipeline.compendium_engine import CompendiumEngine
+from src.sync.drive_sync import (
+    discover_courses,
+    init_course_workspace,
+    resolve_workspace_root,
+)
 
 console = Console(legacy_windows=False)
 
-def cmd_login(args):
-    auth = PolitoAuthManager()
-    console.print(Panel.fit("[bold cyan]Autenticazione Istituzionale Politecnico di Torino[/bold cyan]\n"
-                            "Si aprirà una finestra browser isolata (Chrome/Edge).\n"
-                            "Inserisci matricola (sXXXXXX), password ed eventuale 2FA."))
-    success = auth.interactive_login()
-    if success:
-        console.print("[bold green][OK] Login completato e sessione salvata con successo![/bold green]")
-    else:
-        console.print("[bold red][X] Login non completato o timeout scaduto.[/bold red]")
 
-def cmd_set_cookies(args):
-    auth = PolitoAuthManager()
-    if not args.cookies:
-        cookies_str = console.input("[cyan]Incolla la stringa dei cookie del Portale PoliTo: [/cyan]")
-    else:
-        cookies_str = args.cookies
-    auth.save_manual_cookies(cookies_str)
-    console.print("[bold green][OK] Cookie di sessione salvati con successo![/bold green]")
+def _get_root(args, config):
+    explicit_root = getattr(args, "root", None)
+    root, source = resolve_workspace_root(config.storage, explicit_root=explicit_root)
+    return root, source
 
-def cmd_import_opera(args):
-    from src.auth.opera_reader import OperaCookieReader
-    import json
-    console.print(Panel.fit("[bold cyan]Importazione Automatica Credenziali/Sessione da Opera[/bold cyan]\n"
-                            "Estrae in modo sicuro la sessione di didattica.polito.it salvata nel tuo profilo di Opera."))
-    cookies = OperaCookieReader.extract_polito_cookies(wait_if_locked=True)
-    if not cookies:
-        console.print("[bold red]Nessun cookie PoliTo trovato o operazione annullata.[/bold red]")
-        return
-    
-    auth = PolitoAuthManager()
-    with open(auth.cookies_file, "w", encoding="utf-8") as f:
-        json.dump(cookies, f, indent=2)
-    console.print(f"[bold green][OK] Importati con successo {len(cookies)} cookie di sessione da Opera![/bold green]")
-    
-    console.print("[cyan]Verifica connessione al Portale della Didattica...[/cyan]")
-    if auth.verify_session():
-        console.print("[bold green][OK] Connessione riuscita! Il sistema e' pronto per scaricare materiali e lezioni.[/bold green]")
-    else:
-        console.print("[bold yellow]! I cookie sono stati importati, ma la sessione sul portale sembra scaduta. Effettua l'accesso su didattica.polito.it con Opera e riprova.[/bold yellow]")
 
-def cmd_check(args):
-    auth = PolitoAuthManager()
-    console.print("[cyan]Verifica validita' sessione PoliTo in corso...[/cyan]")
-    valid = auth.verify_session()
-    if valid:
-        console.print("[bold green][OK] Sessione attiva e autenticata sul Portale della Didattica.[/bold green]")
-    else:
-        console.print("[bold yellow]! Sessione scaduta o non presente. Esegui: .\\scripts\\run.ps1 import-opera[/bold yellow]")
+def cmd_init(args):
+    config = load_config()
+    root, source = _get_root(args, config)
+    root.mkdir(parents=True, exist_ok=True)
+    ws = init_course_workspace(root, args.corso, config.storage)
+    console.print(
+        Panel.fit(
+            f"[bold green]Corso inizializzato[/bold green]\n"
+            f"Origine: [cyan]{source}[/cyan]\n"
+            f"Cartella materiali (metti qui PDF/slide): [bold]{ws.materials_dir}[/bold]\n"
+            f"Cartella studio (output compendi): [bold]{ws.studio_dir}[/bold]"
+        )
+    )
+
 
 def cmd_status(args):
+    config = load_config()
     ledger = StateLedger()
-    courses = ledger.get_courses(semester=1)
-    
-    table = Table(title="Insegnamenti 1° Semestre - PoliTo Study Engine")
-    table.add_column("Codice", style="cyan")
-    table.add_column("Insegnamento", style="white")
-    table.add_column("Semestre", justify="center")
-    table.add_column("Stato Compendio", style="green")
+    root, source = _get_root(args, config)
+    courses = discover_courses(root, config.storage)
 
+    console.print(f"[cyan]Cartella Drive/Studio rilevata:[/cyan] [bold]{root}[/bold] ({source})")
     if not courses:
-        console.print("[yellow]Nessun corso scansionato finora. Esegui: .\\scripts\\run.ps1 scan[/yellow]")
+        console.print(
+            "[yellow]Nessun corso trovato.[/yellow] Crea il primo corso con:\n"
+            "  [bold]py -3.11 src/cli.py init \"Nome Corso\"[/bold]"
+        )
         return
 
+    table = Table(title="PoliTo Study Engine — Stato Corsi")
+    table.add_column("Corso", style="cyan")
+    table.add_column("Materiali", justify="right")
+    table.add_column("Compendio MD", justify="center")
+    table.add_column("Compendio HTML", justify="center")
+    table.add_column("Ultimo Build", style="dim")
+
     for c in courses:
+        md_file = c.studio_dir / f"Compendio_{c.slug}.md"
+        html_file = c.studio_dir / f"Compendio_{c.slug}.html"
+        state = ledger.get_build_state(c.slug)
+        built_at = state["built_at"] if state else "-"
         table.add_row(
-            c["course_code"],
-            c["course_name"],
-            str(c["semester"]),
-            "Pronto / Sincronizzato"
+            c.name,
+            str(len(c.material_files)),
+            "[green]OK[/green]" if md_file.exists() else "[yellow]Mancante[/yellow]",
+            "[green]OK[/green]" if html_file.exists() else "[yellow]Mancante[/yellow]",
+            built_at,
         )
     console.print(table)
 
-def cmd_scan(args):
-    config = load_config()
-    ledger = StateLedger()
-    auth = PolitoAuthManager()
-
-    if not auth.verify_session():
-        console.print("[bold yellow]! Sessione scaduta o non ancora importata.[/bold yellow]")
-        console.print("[cyan]Importa la tua sessione da Opera con:[/cyan] [bold green].\\scripts\\run.ps1 import-opera[/bold green]")
-        return
-
-    req_session = auth.get_authenticated_requests_session()
-    scraper = PolitoScraper(ledger, session=req_session)
-
-    courses = scraper.discover_courses(page=None, target_semesters=config.polito.semesters)
-    console.print(f"[bold green][OK] Censiti {len(courses)} corsi del 1° semestre.[/bold green]")
-
-    for c in courses:
-        code = c["course_code"]
-        name = c["course_name"]
-        url = c["url"]
-        scraper.harvest_materials(url, code, name, config.storage.cache_dir)
-        scraper.harvest_lectures(url, code, name)
 
 def cmd_build(args):
     config = load_config()
     ledger = StateLedger()
     engine = CompendiumEngine(ledger, config.compendium)
-    
-    courses = ledger.get_courses(semester=1)
+    root, source = _get_root(args, config)
+    courses = discover_courses(root, config.storage, filter_course=getattr(args, "corso", None))
+
+    console.print(f"[cyan]Sorgente:[/cyan] [bold]{root}[/bold] ({source})")
     if not courses:
-        console.print("[yellow]Nessun corso registrato nel ledger. Esegui prima 'scan'.[/yellow]")
+        target = getattr(args, "corso", None)
+        if target:
+            console.print(f"[yellow]Corso '{target}' non trovato dentro {root}.[/yellow]")
+        else:
+            console.print(
+                f"[yellow]Nessun corso trovato in {root}.[/yellow]\n"
+                f"Crea una cartella con: [bold]py -3.11 src/cli.py init \"Nome Corso\"[/bold]"
+            )
         return
 
     for c in courses:
-        md_path, html_path = engine.build_or_update_compendium(c["course_code"], c["course_name"], config.storage.compendium_dir)
-        console.print(f"[bold green][OK] Compendio {c['course_code']} aggiornato:[/bold green] [underline]{html_path}[/underline]")
+        md_path, html_path, skipped = engine.build_course(
+            c,
+            use_ai=getattr(args, "ai", False),
+            force=getattr(args, "force", False),
+        )
+        if skipped:
+            console.print(
+                f"[dim][SKIP][/dim] [cyan]{c.name}[/cyan]: nessuna modifica ({len(c.material_files)} file) -> {md_path}"
+            )
+        else:
+            msg = f"[bold green][OK][/bold green] [cyan]{c.name}[/cyan] ({len(c.material_files)} file) -> {md_path}"
+            if html_path:
+                msg += f" | {html_path}"
+            console.print(msg)
 
-def cmd_run(args):
-    console.print(Panel.fit("[bold blue]Esecuzione Pipeline Completa PoliTo Study Engine[/bold blue]"))
-    cmd_check(args)
-    cmd_scan(args)
-    cmd_build(args)
-    cmd_status(args)
 
 def main():
-    parser = argparse.ArgumentParser(description="PoliTo Study Engine CLI")
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument(
+        "--root",
+        default=argparse.SUPPRESS,
+        help="Cartella radice PoliTo_Studio (altrimenti rileva Google Drive Desktop o usa cartella locale)",
+    )
+
+    parser = argparse.ArgumentParser(
+        description="PoliTo Study Engine — Pipeline Drive-First per generare compendi di studio",
+        parents=[shared],
+    )
     subparsers = parser.add_subparsers(dest="command", help="Comando da eseguire")
 
-    subparsers.add_parser("login", help="Effettua il login interattivo a PoliTo (IDP/2FA)")
-    subparsers.add_parser("import-opera", help="Importa automaticamente la sessione e le credenziali salvate in Opera")
-    cookie_parser = subparsers.add_parser("set-cookies", help="Salva manualmente i cookie di sessione esportati dal browser")
-    cookie_parser.add_argument("cookies", nargs="?", default="", help="Stringa dei cookie (formato 'name=val; name2=val2')")
-    subparsers.add_parser("check", help="Verifica se la sessione PoliTo è attiva")
-    subparsers.add_parser("scan", help="Scansiona materiali e videolezioni del 1° semestre")
-    subparsers.add_parser("status", help="Visualizza lo stato dei corsi e dei compendi")
-    subparsers.add_parser("build", help="Genera/aggiorna i Compendi di Studio (MD + HTML)")
-    subparsers.add_parser("run", help="Esegue la pipeline completa (scan + sync + build)")
+    init_p = subparsers.add_parser(
+        "init",
+        parents=[shared],
+        help="Crea le cartelle 01_Materiali e 02_Studio per un corso",
+    )
+    init_p.add_argument("corso", help="Nome del corso (es. 'Analisi Matematica 1')")
+
+    build_p = subparsers.add_parser(
+        "build",
+        parents=[shared],
+        help="Estrae i materiali e genera Compendio_<Corso>.md e .html",
+    )
+    build_p.add_argument("corso", nargs="?", default=None, help="Nome opzionale di un singolo corso")
+    build_p.add_argument("--force", action="store_true", help="Rigenera anche se i file non sono cambiati")
+    build_p.add_argument(
+        "--ai",
+        action="store_true",
+        help="Aggiunge sintesi d'esame AI (richiede GEMINI_API_KEY o OPENAI_API_KEY)",
+    )
+
+    subparsers.add_parser(
+        "status",
+        parents=[shared],
+        help="Mostra la cartella Drive rilevata, i corsi e lo stato dei compendi",
+    )
 
     args = parser.parse_args()
-    if args.command == "login":
-        cmd_login(args)
-    elif args.command == "import-opera":
-        cmd_import_opera(args)
-    elif args.command == "set-cookies":
-        cmd_set_cookies(args)
-    elif args.command == "check":
-        cmd_check(args)
-    elif args.command == "scan":
-        cmd_scan(args)
-    elif args.command == "status":
-        cmd_status(args)
+    if args.command == "init":
+        cmd_init(args)
     elif args.command == "build":
         cmd_build(args)
-    elif args.command == "run":
-        cmd_run(args)
+    elif args.command == "status":
+        cmd_status(args)
     else:
         parser.print_help()
+
 
 if __name__ == "__main__":
     main()

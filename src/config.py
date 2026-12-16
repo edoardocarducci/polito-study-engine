@@ -1,43 +1,29 @@
 import os
-import yaml
 from pathlib import Path
+from typing import Optional
+import yaml
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
-class PolitoConfig(BaseModel):
-    base_url: str = "https://didattica.polito.it"
-    login_url: str = "https://idp.polito.it/idp/profile/SAML2/Redirect/SSO"
-    portal_home: str = "https://didattica.polito.it/pls/portal30/sviluppo.pkg_appl_pds.in"
-    semesters: List[int] = Field(default_factory=lambda: [1])
-    academic_year: str = "2026/2027"
 
 class StorageConfig(BaseModel):
-    cache_dir: str = "data/cache"
-    compendium_dir: str = "data/compendiums"
-    drive_root_folder: str = "PoliTo_Primo_Semestre"
-    drive_mode: str = "rclone"  # 'rclone', 'gdrive_api', 'local_folder'
-    rclone_remote_name: str = "gdrive"
-    auto_delete_large_videos_after_upload: bool = True
+    drive_folder_name: str = "PoliTo_Studio"
+    drive_root_path: str = ""
+    local_fallback_dir: str = "data/PoliTo_Studio"
+    materials_subdir: str = "01_Materiali"
+    studio_subdir: str = "02_Studio"
 
-class TranscriptionConfig(BaseModel):
-    engine: str = "faster-whisper"
-    model_size: str = "small"
-    device: str = "auto"
-    compute_type: str = "float16"
-    language: str = "it"
 
 class CompendiumConfig(BaseModel):
     generate_html: bool = True
-    generate_pdf: bool = True
-    include_lecture_transcripts: bool = True
-    include_exam_questions: bool = True
-    include_exercise_playbook: bool = True
+    max_chars_per_doc: int = 30000
+    ai_model_gemini: str = "gemini-2.5-flash"
+    ai_model_openai: str = "gpt-4o-mini"
+
 
 class AppConfig(BaseModel):
-    polito: PolitoConfig = Field(default_factory=PolitoConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
-    transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
     compendium: CompendiumConfig = Field(default_factory=CompendiumConfig)
+
 
 def load_config(config_path: Optional[str] = None) -> AppConfig:
     root_dir = Path(__file__).resolve().parent.parent

@@ -1,74 +1,138 @@
 import os
-import shutil
-import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Dict, Any
-from src.db.ledger import StateLedger
+from typing import List, Optional, Tuple
 from src.config import StorageConfig
 
-class GoogleDriveSync:
-    def __init__(self, ledger: StateLedger, config: StorageConfig):
-        self.ledger = ledger
-        self.config = config
-        self.rclone_remote = config.rclone_remote_name
-        self.root_folder = config.drive_root_folder
+SUPPORTED_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt", ".docx", ".pptx", ".ipynb"}
 
-    def is_rclone_available(self) -> bool:
-        """Verifica se rclone è presente nel PATH di sistema."""
-        try:
-            res = subprocess.run(["rclone", "version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return res.returncode == 0
-        except FileNotFoundError:
-            return False
 
-    def upload_file(self, local_path: str, remote_rel_path: str, is_large_video: bool = False) -> bool:
-        r"""
-        Carica un file su Google Drive mantenendo l'albero delle cartelle.
-        Se rclone è disponibile lo usa in streaming; altrimenti controlla se esiste
-        il volume di Google Drive for Desktop (es. G:\ o C:\Users\...\Google Drive).
-        """
-        if not os.path.exists(local_path):
-            print(f"[!] File locale inesistente: {local_path}")
-            return False
+@dataclass
+class CourseWorkspace:
+    name: str
+    slug: str
+    course_dir: Path
+    materials_dir: Path
+    studio_dir: Path
+    material_files: List[Path]
 
-        file_size_mb = os.path.getsize(local_path) / (1024 * 1024)
-        print(f"[*] Upload su Google Drive [{remote_rel_path}] ({file_size_mb:.1f} MB)...")
 
-        # 1. Tentativo con Rclone (metodo consigliato)
-        if self.is_rclone_available():
-            remote_dest = f"{self.rclone_remote}:{self.root_folder}/{remote_rel_path.replace(os.sep, '/')}"
-            try:
-                cmd = ["rclone", "copyto", local_path, remote_dest, "--stats-one-line", "-v"]
-                res = subprocess.run(cmd, check=True)
-                if res.returncode == 0:
-                    print(f"  [✓] Caricato via Rclone su: {remote_dest}")
-                    self._handle_post_upload(local_path, is_large_video)
-                    return True
-            except Exception as e:
-                print(f"  [!] Rclone fallito: {e}")
+def slugify_course(name: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in name.strip())
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    return cleaned.strip("_") or "Corso"
 
-        # 2. Controllo Google Drive for Desktop (Drive montato es. G:\)
-        for drive_letter in ["G:\\", "H:\\", "I:\\"]:
-            gdrive_base = Path(drive_letter) / "Il mio Drive"
-            if not gdrive_base.exists():
-                gdrive_base = Path(drive_letter) / "My Drive"
-            
-            if gdrive_base.exists():
-                dest_file = gdrive_base / self.root_folder / remote_rel_path
-                os.makedirs(dest_file.parent, exist_ok=True)
-                shutil.copy2(local_path, dest_file)
-                print(f"  [✓] Copiato su Google Drive Desktop: {dest_file}")
-                self._handle_post_upload(local_path, is_large_video)
-                return True
 
-        print("  [*] File memorizzato nella cache locale in attesa di configurazione remota rclone/Drive.")
-        return True
+def detect_google_drive_mounts() -> List[Path]:
+    """Cerca i mount locali standard di Google Drive Desktop su Windows."""
+    candidates: List[Path] = []
+    for letter in ("G:", "H:", "I:", "D:", "E:"):
+        for subfolder in ("Il mio Drive", "My Drive"):
+            candidates.append(Path(f"{letter}\\{subfolder}"))
+    home = Path.home()
+    for subfolder in ("Google Drive", "Il mio Drive", "My Drive"):
+        candidates.append(home / subfolder)
+    return [p for p in candidates if p.exists() and p.is_dir()]
 
-    def _handle_post_upload(self, local_path: str, is_large_video: bool):
-        """Se abilitato, elimina i grossi video .mp4 scaricati per non saturare l'SSD."""
-        if is_large_video and self.config.auto_delete_large_videos_after_upload:
-            try:
-                os.remove(local_path)
-                print(f"  [🗑] Cache video locale liberata: {os.path.basename(local_path)}")
-            except Exception as e:
-                print(f"  [!] Impossibile liberare cache video: {e}")
+
+def resolve_workspace_root(
+    config: StorageConfig,
+    explicit_root: Optional[str] = None,
+) -> Tuple[Path, str]:
+    """Risolve la cartella root di PoliTo_Studio (esplicita, env, Drive Desktop o fallback locale)."""
+    if explicit_root:
+        root = Path(explicit_root).expanduser().resolve()
+        return root, "Percorso --root"
+
+    env_root = os.environ.get("POLITO_DRIVE_ROOT", "").strip()
+    if env_root:
+        root = Path(env_root).expanduser().resolve()
+        return root, "Variabile POLITO_DRIVE_ROOT"
+
+    if config.drive_root_path.strip():
+        root = Path(config.drive_root_path.strip()).expanduser().resolve()
+        return root, "Config drive_root_path"
+
+    mounts = detect_google_drive_mounts()
+    if mounts:
+        mount = mounts[0]
+        return mount / config.drive_folder_name, f"Google Drive Desktop ({mount})"
+
+    project_root = Path(__file__).resolve().parent.parent.parent
+    fallback = Path(config.local_fallback_dir)
+    if not fallback.is_absolute():
+        fallback = project_root / fallback
+    return fallback.resolve(), "Cartella locale (Drive Desktop non montato)"
+
+
+def init_course_workspace(root: Path, course_name: str, config: StorageConfig) -> CourseWorkspace:
+    """Crea la struttura <root>/<Corso>/01_Materiali e 02_Studio."""
+    course_dir = root / course_name.strip()
+    materials_dir = course_dir / config.materials_subdir
+    studio_dir = course_dir / config.studio_subdir
+    materials_dir.mkdir(parents=True, exist_ok=True)
+    studio_dir.mkdir(parents=True, exist_ok=True)
+    return CourseWorkspace(
+        name=course_dir.name,
+        slug=slugify_course(course_dir.name),
+        course_dir=course_dir,
+        materials_dir=materials_dir,
+        studio_dir=studio_dir,
+        material_files=collect_material_files(course_dir, materials_dir, config.studio_subdir),
+    )
+
+
+def collect_material_files(course_dir: Path, materials_dir: Path, studio_subdir: str) -> List[Path]:
+    """Raccoglie i file supportati dentro 01_Materiali (o direttamente nel corso se 01_Materiali non esiste)."""
+    files: List[Path] = []
+    if materials_dir.exists() and materials_dir.is_dir():
+        search_root = materials_dir
+        skip_studio = False
+    else:
+        search_root = course_dir
+        skip_studio = True
+
+    for path in sorted(search_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.name.startswith(".") or path.name.startswith("~$"):
+            continue
+        if skip_studio and studio_subdir in path.relative_to(course_dir).parts:
+            continue
+        if path.suffix.lower() in SUPPORTED_EXTENSIONS:
+            files.append(path)
+    return files
+
+
+def discover_courses(root: Path, config: StorageConfig, filter_course: Optional[str] = None) -> List[CourseWorkspace]:
+    """Scopre le cartelle corso dentro <root>."""
+    if not root.exists() or not root.is_dir():
+        return []
+
+    courses: List[CourseWorkspace] = []
+    target_lower = filter_course.strip().lower() if filter_course else None
+
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name.startswith("_"):
+            continue
+        if target_lower and entry.name.lower() != target_lower and slugify_course(entry.name).lower() != target_lower:
+            continue
+
+        materials_dir = entry / config.materials_subdir
+        studio_dir = entry / config.studio_subdir
+        files = collect_material_files(entry, materials_dir, config.studio_subdir)
+
+        # Considera cartella corso se ha 01_Materiali, 02_Studio, oppure almeno un file supportato
+        if materials_dir.exists() or studio_dir.exists() or files:
+            courses.append(
+                CourseWorkspace(
+                    name=entry.name,
+                    slug=slugify_course(entry.name),
+                    course_dir=entry,
+                    materials_dir=materials_dir,
+                    studio_dir=studio_dir,
+                    material_files=files,
+                )
+            )
+    return courses

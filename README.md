@@ -1,46 +1,51 @@
-# PoliTo Study Engine 🎓🚀
+# PoliTo Study Engine (Drive-First)
 
-Sistema autonomo di sincronizzazione per il **Politecnico di Torino** e compilatore incrementale del **Compendio Master d'Esame**.
+Strumento semplice e affidabile per trasformare i materiali dei tuoi corsi (PDF, slide `.pptx`, appunti `.md`/`.txt`, documenti `.docx`, notebook `.ipynb`) in **compendi di studio pronti anche da telefono** (`.md` + `.html` responsive con formule KaTeX e ricerca rapida).
 
-## Caratteristiche Principali
-
-1. **Autenticazione Intelligente (Shibboleth SSO & 2FA)**:
-   - Profilo browser Chromium persistente: fai il login una sola volta; le sessioni successive avvengono in background.
-   - Pre-flight check & validazione *magic-bytes* (`%PDF-`, `ftyp`) per evitare di scaricare file corrotti o pagine di login scadute.
-
-2. **Harvester 1° Semestre (Materiali + Videolezioni)**:
-   - Scansione automatica dei corsi del **1° Semestre** dal Portale della Didattica.
-   - Download delle slide, esercitazioni e temi d'esame.
-   - Supporto videolezioni sia su flussi MP4/Kaltura sia su registrazioni multipista BigBlueButton (`webcams.webm` + `deskshare.webm`).
-
-3. **Sincronizzazione Google Drive Senza Intasare l'SSD**:
-   - Upload diretto su Google Drive (tramite `rclone` in streaming o cartella sincronizzata).
-   - Rimozione automatica della cache dei file video `.mp4` pesanti una volta caricati e trascritti.
-
-4. **Compendio Master d'Esame Incrementale**:
-   - Non un semplice riassunto! Genera un testo unico di studio (`Compendio_Esame_<Corso>.md` e `.html` interattivo con KaTeX).
-   - Conserva formule $\LaTeX$, enunciati rigorosi, **dimostrazioni passo-passo complete**, enfasi orale del docente e ricettario per gli esercizi.
+Niente più login fragili al portale, cookie scaduti o scraping che si rompe: metti i file dei corsi su Google Drive e il tool genera automaticamente i file di studio.
 
 ---
 
-## Utilizzo Rapido
+## Come funziona in 3 passi
+
+1. **Inizializza un corso**:
+   ```powershell
+   py -3.11 src/cli.py init "Analisi Matematica 1"
+   ```
+   Vengono create due cartelle dentro `PoliTo_Studio/<Corso>` (su Google Drive Desktop se montato, altrimenti in `data/PoliTo_Studio`):
+   - `01_Materiali` → ci butti PDF, slide, dispense, eserciziari
+   - `02_Studio` → qui trovi `Compendio_<Corso>.md` e `Compendio_<Corso>.html`
+
+2. **Carica i file in `01_Materiali`** (da PC o dall'app Google Drive del telefono).
+
+3. **Genera i compendi**:
+   ```powershell
+   py -3.11 src/cli.py build
+   ```
+   - Salta automaticamente i corsi in cui i file non sono cambiati (usa `--force` per rigenerare tutto).
+   - Se vuoi anche una sintesi d'esame generata con AI (opzionale), imposta `GEMINI_API_KEY` o `OPENAI_API_KEY` e aggiungi `--ai`.
+
+---
+
+## Comandi principali
 
 ```powershell
-# 1. Login iniziale (apre una finestra per inserire matricola sXXXXXX e 2FA)
-python src/cli.py login
+# Mostra la cartella rilevata, i corsi e lo stato dei compendi
+py -3.11 src/cli.py status
 
-# 2. Verifica dello stato della sessione
-python src/cli.py check
+# Crea la struttura per un nuovo corso
+py -3.11 src/cli.py init "Algebra Lineare"
 
-# 3. Scansione automatica materiali e videolezioni del 1° semestre
-python src/cli.py scan
+# Genera/aggiorna i compendi per tutti i corsi
+py -3.11 src/cli.py build
 
-# 4. Compilazione del Compendio d'Esame Master (Markdown + HTML interattivo)
-python src/cli.py build
+# Specifica una cartella radice diversa (es. un percorso Drive personalizzato)
+py -3.11 src/cli.py build --root "G:\Il mio Drive\PoliTo_Studio"
+```
 
-# 5. Visualizzazione Dashboard dello stato
-python src/cli.py status
+Puoi anche usare lo script rapido PowerShell:
 
-# 6. Esecuzione pipeline completa end-to-end
-python src/cli.py run
+```powershell
+.\scripts\run.ps1 status
+.\scripts\run.ps1 build
 ```
