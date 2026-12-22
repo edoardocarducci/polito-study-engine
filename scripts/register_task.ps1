@@ -1,10 +1,21 @@
 ﻿# Registra un'attività pianificata in Windows Task Scheduler per aggiornare i compendi ogni giorno alle 21:00
 $TaskName = "PolitoStudyEngineBuild"
-$PythonExe = "C:\Users\edoar\AppData\Local\Programs\Python\Python311\python.exe"
-$ScriptPath = "C:\Users\edoar\github\polito-study-engine\src\cli.py"
-$WorkingDirectory = "C:\Users\edoar\github\polito-study-engine"
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$WorkingDirectory = Split-Path -Parent $ScriptDir
+$ScriptPath = Join-Path $WorkingDirectory "src\cli.py"
 
-$Action = New-ScheduledTaskAction -Execute $PythonExe -Argument "$ScriptPath build" -WorkingDirectory $WorkingDirectory
+$pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+if ($pyLauncher) {
+    $Execute = $pyLauncher.Source
+    $Argument = "-3.11 `"$ScriptPath`" build"
+} else {
+    $pyExe = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $pyExe) { throw "Python 3.11+ non trovato nel PATH." }
+    $Execute = $pyExe.Source
+    $Argument = "`"$ScriptPath`" build"
+}
+
+$Action = New-ScheduledTaskAction -Execute $Execute -Argument $Argument -WorkingDirectory $WorkingDirectory
 $Trigger = New-ScheduledTaskTrigger -Daily -At 21:00
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 

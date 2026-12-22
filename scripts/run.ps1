@@ -1,13 +1,22 @@
 # Script di avvio rapido per PoliTo Study Engine (Drive-first)
-$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+try {
+    $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+} catch {
+    # Non-interactive host without console handle
+}
 $env:PYTHONIOENCODING = "utf-8"
-$PythonExe = "C:\Users\edoar\AppData\Local\Programs\Python\Python311\python.exe"
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent $ScriptDir
-
 Set-Location $ProjectRoot
-if ($args.Count -eq 0) {
-    & $PythonExe src/cli.py status
+
+[string[]]$cliArgs = if ($args.Count -eq 0) { @('status') } else { @($args) }
+
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    & py -3.11 src/cli.py @cliArgs
+} elseif (Get-Command python -ErrorAction SilentlyContinue) {
+    & python src/cli.py @cliArgs
 } else {
-    & $PythonExe src/cli.py @args
+    throw "Python 3.11+ non trovato nel PATH."
 }
+exit $LASTEXITCODE
